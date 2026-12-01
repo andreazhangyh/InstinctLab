@@ -163,6 +163,12 @@ class InstinctRlVecEnvWrapper(VecEnv):
         # record step information
         obs_pack, rew, terminated, truncated, extras = self.env.step(actions)
         obs_pack = self._flatten_all_obs_groups(obs_pack)
+        # Contact9 captures the completed physical transition before resetting
+        # terminated robots. Keep normal post-reset policy/critic observations
+        # and route only these discriminator groups to the captured samples.
+        if "contact9_amp_policy" in extras:
+            obs_pack["amp_policy"] = extras["contact9_amp_policy"]
+            obs_pack["amp_reference"] = extras["contact9_amp_reference"]
         # compute dones for compatibility with RSL-RL
         dones = (terminated | truncated).to(dtype=torch.long)
         # move extra observations to the extras dict

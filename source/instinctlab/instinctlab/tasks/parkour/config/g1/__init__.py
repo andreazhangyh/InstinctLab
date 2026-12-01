@@ -30,3 +30,17 @@ gym.register(
         "instinct_rl_cfg_entry_point": f"{agents.__name__}.instinct_rl_amp_cfg:G1ParkourPPORunnerCfg",
     },
 )
+
+for _contact9_task_id, _contact9_config in (
+    ("Instinct-Parkour-Contact9-Amp-G1-v0", "G1Contact9AmpEnvCfg"),
+    ("Instinct-Parkour-Contact9-MotionOnly-G1-v0", "G1Contact9MotionOnlyEnvCfg"),
+):
+    gym.register(
+        id=_contact9_task_id,
+        entry_point="instinctlab.envs.contact9_amp_env:Contact9AmpEnv",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": f"{task_entry}.g1_contact9_amp_cfg:{_contact9_config}",
+            "instinct_rl_cfg_entry_point": f"{agents.__name__}.instinct_rl_amp_cfg:G1ParkourPPORunnerCfg",
+        },
+    )

@@ -31,6 +31,12 @@ parser.add_argument(
 )
 parser.add_argument("--max_iterations", type=int, default=None, help="RL Policy training iterations.")
 parser.add_argument(
+    "--total_iterations",
+    type=int,
+    default=None,
+    help="Resume only: stop at this total iteration budget, verifying the saved update boundary and optimizer state.",
+)
+parser.add_argument(
     "--distributed",
     action="store_true",
     default=False,
@@ -127,6 +133,16 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     agent_cfg.max_iterations = (
         args_cli.max_iterations if args_cli.max_iterations is not None else agent_cfg.max_iterations
     )
+    if args_cli.total_iterations is not None:
+        if not agent_cfg.resume:
+            raise ValueError("--total_iterations requires checkpoint resume")
+        if args_cli.total_iterations <= 0:
+            raise ValueError("--total_iterations must be positive")
+        if args_cli.max_iterations is not None and args_cli.max_iterations != args_cli.total_iterations:
+            raise ValueError("--max_iterations and --total_iterations must agree when both are supplied")
+        # Persist the total requested budget in agent.yaml; only learn() receives
+        # the number of updates still needed after the verified checkpoint.
+        agent_cfg.max_iterations = args_cli.total_iterations
 
     # set the environment seed
     # note: certain randomizations occur in the environment initialization so we set the seed here
@@ -210,6 +226,21 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         # load previously trained model
         runner.load(resume_path)
 
+    learning_iterations = agent_cfg.max_iterations
+    if args_cli.total_iterations is not None:
+        from contact9_resume import prepare_total_iteration_resume
+
+        verification = prepare_total_iteration_resume(
+            runner, resume_path, args_cli.total_iterations, log_dir
+        )
+        learning_iterations = verification["remaining_iterations"]
+        print(
+            f"[INFO] Verified resume: saved={verification['saved_iteration']}, "
+            f"next={verification['next_iteration']}, remaining={learning_iterations}, "
+            f"target={args_cli.total_iterations}",
+            flush=True,
+        )
+
     # dump the configuration into log-directory
     if not ("LOCAL_RANK" in os.environ and dist.get_rank() > 0):
         # prevent dumping the config in non-rank-0 process
@@ -227,10 +258,17 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         cprofile.enable()
 
     # run training
-    runner.learn(
-        num_learning_iterations=agent_cfg.max_iterations,
-        init_at_random_ep_len=getattr(agent_cfg, "init_at_random_ep_len", False),
-    )
+    try:
+        runner.learn(
+            num_learning_iterations=learning_iterations,
+            init_at_random_ep_len=getattr(agent_cfg, "init_at_random_ep_len", False),
+        )
+    finally:
+        # Kit's fast shutdown bypasses Python's atexit handlers. Persist the
+        # final TensorBoard events before closing the simulator.
+        if runner.writer is not None:
+            runner.writer.flush()
+            runner.writer.close()
 
     if args_cli.cprofile:
         cprofile.disable()

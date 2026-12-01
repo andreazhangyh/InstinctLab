@@ -227,10 +227,17 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         cprofile.enable()
 
     # run training
-    runner.learn(
-        num_learning_iterations=agent_cfg.max_iterations,
-        init_at_random_ep_len=getattr(agent_cfg, "init_at_random_ep_len", False),
-    )
+    try:
+        runner.learn(
+            num_learning_iterations=agent_cfg.max_iterations,
+            init_at_random_ep_len=getattr(agent_cfg, "init_at_random_ep_len", False),
+        )
+    finally:
+        # Kit's fast shutdown bypasses Python's atexit handlers. Persist the
+        # final TensorBoard events before closing the simulator.
+        if runner.writer is not None:
+            runner.writer.flush()
+            runner.writer.close()
 
     if args_cli.cprofile:
         cprofile.disable()

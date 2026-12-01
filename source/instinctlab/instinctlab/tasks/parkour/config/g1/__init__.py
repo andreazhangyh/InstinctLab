@@ -30,3 +30,19 @@ gym.register(
         "instinct_rl_cfg_entry_point": f"{agents.__name__}.instinct_rl_amp_cfg:G1ParkourPPORunnerCfg",
     },
 )
+
+
+for _task_id, _config_name in (
+    ("Instinct-Parkour-Target-Amp-G1-Omni-v0", "G1OmniParkourEnvCfg"),
+    ("Instinct-Parkour-Target-Amp-G1-Omni-Play-v0", "G1OmniParkourEnvCfg_PLAY"),
+    ("Instinct-Parkour-Target-Amp-G1-Omni-Flat-v0", "G1OmniParkourFlatEnvCfg"),
+):
+    gym.register(
+        id=_task_id,
+        entry_point="instinctlab.envs:InstinctRlEnv",
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": f"{task_entry}.g1_parkour_omniretarget_amp_cfg:{_config_name}",
+            "instinct_rl_cfg_entry_point": f"{agents.__name__}.instinct_rl_amp_cfg:G1ParkourPPORunnerCfg",
+        },
+    )

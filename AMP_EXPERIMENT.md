@@ -27,9 +27,21 @@ python scripts/instinct_rl/train.py \
 
 判别器窗口含 10 个已完成控制区间：motion-only 670 维，motion+wrench 2830 维。每个区间保留 4 个 5 ms 原生子步、9 个部位的外部 6D wrench。力矩以同一时刻 link origin 为参考；使用 heading 坐标和 F/(mg)、M/(mg*0.1m)。重置后的前 9 个历史不足窗口不参与 D 更新或 AMP 奖励；终止窗口在重置前封存。当前实现支持单 GPU 前馈 AMP。
 
+## 混合初始化与接触终止
+
+两种训练任务默认 `contact9_first_frame_probability=0.3`：每次重置以 30% 概率使用原首帧初始化（保留位置、朝向和关节小扰动，速度为零），以 70% 概率使用随机参考状态初始化（RSI）。RSI 在接近、攀爬、箱顶和下箱四段中等概率选段，再在该段有效帧内均匀抽样。独立随机数生成器不改变专家 AMP 窗口采样流。
+
+RSI 按关节名称恢复实测关节位置/速度和根部世界姿态/速度，不插值、不扰动接触姿态、不截断关节位置。排除非有限、越限、违反姿态/高度/场地边界的帧和成功终点前不足 `contact9_rsi_min_remaining_s=1.0` 秒的尾部。同步恢复任务阶段和首次命令，清空支撑计时、进度、里程碑、动作目标缓存与 AMP 历史；不灌入专家接触力。出生在箱顶不会获得登顶奖励或计作本回合新登顶。
+
+`first_frame/success_rate` 只统计从首帧开始的完整回合；`rsi_approach`、`rsi_climb`、`rsi_top`、`rsi_descent` 分别记录该起点组的后续完成率及完成回合数。这些条件率使用各自分母，计数从当前进程启动累计。正式评估和推理录像强制 100% 首帧初始化，以便比较完整任务表现。
+
+接触终止仅保留头部接触地形（法向合力严格大于 1 N，三个物理步历史）；骨盆、躯干接触不再独立触发终止，其接触奖励与其它终止规则保持原配置。该模型头部碰撞体属于 torso_link，检测器按烘焙碰撞几何归属接触点，边界重合时保守判为头部；它不是原生 collider ID 判定。
+
+本次采集数据验证：状态采样 7 组和重置逻辑 21 项 CPU 检查通过；两种任务各在 1024 环境检查全部 767 个关节范围内的候选起点（103 个越限帧被排除），首控制步无终止、状态精确恢复、历史和异步重置隔离通过。两路从 model_13000 完整恢复并各执行 3 轮真实优化，策略和判别器各增加 60 次 Adam 更新且全部有限；无效历史 AMP 奖励为零。该验证确认初始化与续训机制，不代表完整任务已收敛。
+
 ## 恢复与评估
 
-恢复时可用 `--resume --load_run /absolute/run --checkpoint model_1000.pt --max_iterations 30000 --total_iterations 30000`，并保留任务、环境数、种子和保存间隔。额外的 `--total_iterations` 表示最终总预算；代码核验模型、D 和双优化器，恢复自适应学习率并依据实际 Adam 计数确定下一次更新。未保存的模拟器、回合、历史和 RNG 状态会重新初始化。
+恢复时可用 `--resume --load_run /absolute/run --checkpoint model_13000.pt --max_iterations 30000 --total_iterations 30000`，并保留任务、环境数、种子和保存间隔。额外的 `--total_iterations` 表示最终总预算；代码核验模型、D 和双优化器，恢复自适应学习率并依据实际 Adam 计数确定下一次更新。未保存的模拟器、回合、历史和 RNG 状态会重新初始化。
 
 - `scripts/instinct_rl/validate_contact9_runtime.py`：实际 PPO/AMP 与时序运行核验。
 - `scripts/instinct_rl/validate_contact9_physics.py`：支撑、失重、摩擦和手部接触核验。

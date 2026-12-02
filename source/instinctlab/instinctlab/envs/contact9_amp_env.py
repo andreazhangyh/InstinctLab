@@ -14,6 +14,7 @@ from instinctlab.sensors.contact9_wrench import Contact9WrenchCollector, Complet
 from instinctlab.sensors.head_terrain_contact import HeadTerrainContactDetector
 from instinctlab.utils.contact9_features import build_motion_frame, build_wrench_frame, build_amp_window
 from instinctlab.motion_reference.contact9_expert import Contact9Expert
+from instinctlab.motion_reference.contact9_rsi import Contact9RsiStateBank
 
 
 def contact9_amp_policy(env):
@@ -44,6 +45,21 @@ class Contact9AmpEnv(InstinctRlEnv):
         self._contact9_joint_names = list(robot.joint_names)
         self._contact9_default_q = robot.data.default_joint_pos[0].clone()
         self._contact9_mass_kg = float(robot.root_physx_view.get_masses()[0].sum().item())
+        self.contact9_rsi = Contact9RsiStateBank(
+            self.cfg.contact9_dataset_path, joint_names=self._contact9_joint_names,
+            device=self.device, seed=int(42 if self.cfg.seed is None else self.cfg.seed),
+            min_remaining_s=self.cfg.contact9_rsi_min_remaining_s,
+        )
+        # RSI restores measured states without clamping; reject states outside
+        # this articulation's configured joint range instead of changing them.
+        q = self.contact9_rsi.states["joint_pos"]
+        limits = robot.data.soft_joint_pos_limits[0]
+        joint_valid = ((q >= limits[:, 0]) & (q <= limits[:, 1])).all(dim=1)
+        self.contact9_rsi.set_valid_frames(self.contact9_rsi.valid_mask & joint_valid)
+        self._contact9_reset_frame = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
+        self._contact9_reset_stage = torch.zeros_like(self._contact9_reset_frame)
+        self._contact9_reset_phase = torch.full_like(self._contact9_reset_frame, -1)
+        self._contact9_reset_is_rsi = torch.zeros(self.num_envs, device=self.device, dtype=torch.bool)
         self.contact9_expert = Contact9Expert(
             self.cfg.contact9_dataset_path, joint_names=self._contact9_joint_names,
             default_joint_pos=self._contact9_default_q, mass_kg=self._contact9_mass_kg,
@@ -167,7 +183,17 @@ class Contact9AmpEnv(InstinctRlEnv):
             self.contact9_collector.reset(env_ids)
         if hasattr(self, "head_terrain_contact"):
             self.head_terrain_contact.reset(env_ids)
-        return super()._reset_idx(env_ids)
+        result = super()._reset_idx(env_ids)
+        # ActionTerm.reset clears raw actions but not its cached PD targets.
+        # Clear targets from the previous episode after every reset manager.
+        robot = self.scene["robot"]
+        q = robot.data.joint_pos[env_ids]
+        robot.set_joint_position_target(q, env_ids=env_ids)
+        robot.set_joint_velocity_target(torch.zeros_like(q), env_ids=env_ids)
+        robot.set_joint_effort_target(torch.zeros_like(q), env_ids=env_ids)
+        term = self.action_manager.get_term("joint_pos")
+        term._processed_actions[env_ids] = q[:, term._joint_ids]
+        return result
 
     def close(self):
         if hasattr(self, "_contact9_scene_update"):

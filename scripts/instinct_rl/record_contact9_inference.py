@@ -333,6 +333,9 @@ def run_recording(args, app, report):
     report.update(checkpoint=str(checkpoint), checkpoint_sha256=digest(checkpoint))
     cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs, use_fabric=True)
     cfg.seed = args.seed
+    # Inference videos show complete attempts, independent of the training
+    # mixture of first-frame and random-reference initialization.
+    cfg.contact9_first_frame_probability = 1.0
     summary = json.loads((Path(cfg.contact9_dataset_path) / "summary.json").read_text())
     eye = args.camera_eye or summary["review_camera_eye"]
     target = args.camera_target or summary["review_camera_target"]
@@ -355,9 +358,13 @@ def run_recording(args, app, report):
                   camera={"eye_env0_m": eye, "target_env0_m": target, "fixed": True,
                           "resolution": [args.width, args.height], "framing_source": "dataset capture review camera unless CLI override"},
                   video=str(video_path), force_trace=str(trace_path),
-                  production_configuration_changes=["num_envs", "seed", "device", "viewer only"],
-                  production_reset_and_terminations_retained=True,
-                  randomizations_and_observation_noise="Production task settings retained; RNG seeded identically across variants.")
+                  production_configuration_changes=["num_envs", "seed", "device", "viewer only",
+                                                    "first-frame initialization forced for all recorded episodes (RSI disabled)"],
+                  initialization={"first_frame_probability": cfg.contact9_first_frame_probability,
+                                  "rsi_enabled": False, "evaluation_scope": "complete traversal from the expert first frame"},
+                  production_reset_and_terminations_retained=False,
+                  production_terminations_retained=True,
+                  randomizations_and_observation_noise="Production first-frame jitter and observation noise retained; RNG seeded identically across variants.")
     env = raw = writer = recording = hook = None
     original_compute = None
     completed = 0

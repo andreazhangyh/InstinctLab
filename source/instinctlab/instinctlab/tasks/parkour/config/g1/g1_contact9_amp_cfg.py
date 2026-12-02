@@ -47,6 +47,8 @@ class G1Contact9AmpEnvCfg(ParkourEnvCfg):
     contact9_dataset_path: str = CONTACT9_DATASET
     contact9_include_wrench: bool = True
     contact9_history_length: int = 10
+    contact9_first_frame_probability: float = .3
+    contact9_rsi_min_remaining_s: float = 1.0
     contact9_terrain_prim_path: str = "/World/ground/terrain"
     contact9_terrain_filter_pattern: str = "/World/ground/terrain/mesh"
     contact9_tile_size: float = 6.0

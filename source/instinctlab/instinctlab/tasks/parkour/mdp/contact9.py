@@ -80,6 +80,15 @@ class Contact9TraversalCommand(CommandTerm):
         self.vel_command_b = torch.zeros(self.num_envs, 3, device=self.device)
         self.previous_potential = torch.zeros_like(self.top_dwell)
         self.initialized = torch.zeros_like(self.success)
+        self.top_reached = torch.zeros_like(self.success)
+        self.start_is_rsi = torch.zeros_like(self.success)
+        self.start_stage = torch.zeros_like(self.stage)
+        self.start_phase = torch.full_like(self.stage, -1)
+        self.start_frame = torch.zeros_like(self.stage)
+        # Cumulative conditional rates have their own denominators. RSI suffix
+        # completion is never reported as a full-task first-frame success.
+        self.start_group_counts = torch.zeros(5, device=self.device, dtype=torch.long)
+        self.start_group_successes = torch.zeros_like(self.start_group_counts)
         self._last_refresh = -1
         for key in ("stage", "box_top_reached", "traversal_success", "top_support_seconds", "landing_support_seconds"):
             self.metrics[key] = torch.zeros_like(self.top_dwell)
@@ -102,14 +111,40 @@ class Contact9TraversalCommand(CommandTerm):
         return -distance + 1.5 * height * (self.stage == 1) * near_box
 
     def _resample_command(self, env_ids):
-        self.stage[env_ids] = 0
+        self.start_is_rsi[env_ids] = self._env._contact9_reset_is_rsi[env_ids]
+        self.start_stage[env_ids] = self._env._contact9_reset_stage[env_ids]
+        self.start_phase[env_ids] = self._env._contact9_reset_phase[env_ids]
+        self.start_frame[env_ids] = self._env._contact9_reset_frame[env_ids]
+        self.stage[env_ids] = self.start_stage[env_ids]
         self.top_dwell[env_ids] = 0
         self.landing_dwell[env_ids] = 0
         self.success[env_ids] = False
+        self.top_reached[env_ids] = False
+        self.top_supported[env_ids] = False
+        self.land_supported[env_ids] = False
         self.progress[env_ids] = 0
         self.milestone[env_ids] = 0
         self.previous_potential[env_ids] = self._potential(self._local_root())[env_ids]
         self.initialized[env_ids] = True
+        # Manual reset computes observations before the next command.compute.
+        # Update these rows now without advancing dwell or refreshing other envs.
+        self._update_command_values(env_ids)
+
+    def reset(self, env_ids=None):
+        ids = slice(None) if env_ids is None else env_ids
+        completed = self.initialized[ids] & (self._env.episode_length_buf[ids] > 0)
+        group = torch.where(self.start_is_rsi[ids], self.start_phase[ids] + 1, 0)
+        for index in range(5):
+            selected = completed & (group == index)
+            self.start_group_counts[index] += selected.sum()
+            self.start_group_successes[index] += (selected & self.success[ids]).sum()
+        extras = super().reset(env_ids)
+        for index, name in enumerate(("first_frame", "rsi_approach", "rsi_climb", "rsi_top", "rsi_descent")):
+            count = self.start_group_counts[index].item()
+            extras[name + "/completed_episodes"] = count
+            if count:
+                extras[name + "/success_rate"] = self.start_group_successes[index].item() / count
+        return extras
 
     def refresh(self):
         step = int(self._env.common_step_counter)
@@ -140,13 +175,14 @@ class Contact9TraversalCommand(CommandTerm):
         self.landing_dwell[:] = torch.where((self.stage == 2) & self.land_supported, self.landing_dwell + self._env.step_dt, 0.)
         self.stage[(self.stage == 2) & (self.landing_dwell >= self.cfg.support_dwell_s)] = 3
         self.success[:] = self.stage == 3
+        self.top_reached |= (old_stage == 1) & (self.stage >= 2)
         potential = self._potential(root)
         same_stage = (self.stage == old_stage) & self.initialized
         self.progress[:] = torch.where(same_stage, (potential - self.previous_potential) / self._env.step_dt, 0.).clamp(-2., 2.)
         self.previous_potential[:] = potential
         self.milestone[:] = (self.stage > old_stage).float()
         self.metrics["stage"][:] = self.stage.float()
-        self.metrics["box_top_reached"][:] = (self.stage >= 2).float()
+        self.metrics["box_top_reached"][:] = self.top_reached.float()
         self.metrics["traversal_success"][:] = self.success.float()
         self.metrics["top_support_seconds"][:] = self.top_dwell
         self.metrics["landing_support_seconds"][:] = self.landing_dwell
@@ -156,16 +192,19 @@ class Contact9TraversalCommand(CommandTerm):
 
     def _update_command(self):
         self.refresh()
-        target = self.goals[self.stage.clamp(max=2)] + self._env.scene.env_origins
-        delta = target - self.robot.data.root_pos_w
-        local = quat_apply_inverse(yaw_quat(self.robot.data.root_quat_w), delta)
-        self.vel_command_b[:, :2] = (local[:, :2] * self.cfg.velocity_gain).clamp(-self.cfg.max_speed, self.cfg.max_speed)
-        yaw_error = wrap_to_pi(torch.atan2(delta[:, 1], delta[:, 0]) - self.robot.data.heading_w)
-        self.vel_command_b[:, 2] = (yaw_error * 2.).clamp(-1., 1.)
+        self._update_command_values(slice(None))
+
+    def _update_command_values(self, env_ids):
+        target = self.goals[self.stage[env_ids].clamp(max=2)] + self._env.scene.env_origins[env_ids]
+        delta = target - self.robot.data.root_pos_w[env_ids]
+        local = quat_apply_inverse(yaw_quat(self.robot.data.root_quat_w[env_ids]), delta)
+        command = torch.zeros_like(delta)
+        command[:, :2] = (local[:, :2] * self.cfg.velocity_gain).clamp(-self.cfg.max_speed, self.cfg.max_speed)
+        yaw_error = wrap_to_pi(torch.atan2(delta[:, 1], delta[:, 0]) - self.robot.data.heading_w[env_ids])
+        command[:, 2] = (yaw_error * 2.).clamp(-1., 1.)
         near = torch.linalg.vector_norm(delta[:, :2], dim=1) < .08
-        self.vel_command_b[near, :2] = 0
-        self.vel_command_b[near, 2] = 0
-        self.vel_command_b[self.success] = 0
+        command[near | self.success[env_ids]] = 0
+        self.vel_command_b[env_ids] = command
 
 
 @configclass
@@ -217,19 +256,37 @@ def reset_contact9_start(env, env_ids, position_jitter=.03, yaw_jitter=.03, join
     ids = torch.as_tensor(env_ids, device=env.device, dtype=torch.long)
     n = len(ids)
     to = lambda value: torch.as_tensor(value, device=env.device, dtype=torch.float32)
-    pose = torch.cat([to(layout["initial"]["root_pos"]), to(layout["initial"]["root_quat_wxyz"])])[None].repeat(n, 1)
+    sample = env.contact9_rsi.sample(n, first_frame_probability=env.cfg.contact9_first_frame_probability)
+    first = ~sample["is_rsi"]
+    pose = torch.cat([sample["root_pos"], sample["root_quat_wxyz"]], dim=1).clone()
+    initial_pose = torch.cat([to(layout["initial"]["root_pos"]), to(layout["initial"]["root_quat_wxyz"])])
+    pose[first] = initial_pose
     pose[:, :3] += env.scene.env_origins[ids]
-    pose[:, :2] += (torch.rand(n, 2, device=env.device) * 2 - 1) * position_jitter
-    angle = (torch.rand(n, device=env.device) * 2 - 1) * yaw_jitter
+    count = int(first.sum())
+    pose[first, :2] += (torch.rand(count, 2, device=env.device) * 2 - 1) * position_jitter
+    angle = (torch.rand(count, device=env.device) * 2 - 1) * yaw_jitter
     zeros = torch.zeros_like(angle)
-    pose[:, 3:] = quat_mul(quat_from_euler_xyz(zeros, zeros, angle), pose[:, 3:])
+    pose[first, 3:] = quat_mul(quat_from_euler_xyz(zeros, zeros, angle), pose[first, 3:])
     joint_order = [layout["joint_names"].index(name) for name in robot.joint_names]
-    q = to(layout["initial"]["q"])[joint_order][None].repeat(n, 1)
-    q += (torch.rand_like(q) * 2 - 1) * joint_jitter
-    q = torch.clamp(q, robot.data.soft_joint_pos_limits[ids, :, 0], robot.data.soft_joint_pos_limits[ids, :, 1])
+    q = sample["joint_pos"].clone()
+    q[first] = to(layout["initial"]["q"])[joint_order]
+    q[first] += (torch.rand(count, q.shape[1], device=env.device) * 2 - 1) * joint_jitter
+    limits = robot.data.soft_joint_pos_limits[ids]
+    q[first] = torch.clamp(q[first], limits[first, :, 0], limits[first, :, 1])
+    velocity = torch.cat([sample["root_lin_vel_world"], sample["root_ang_vel_world"]], dim=1).clone()
+    joint_velocity = sample["joint_vel"].clone()
+    velocity[first] = 0
+    joint_velocity[first] = 0
+    env._contact9_reset_frame[ids] = sample["frame_indices"]
+    env._contact9_reset_stage[ids] = sample["stage"]
+    env._contact9_reset_phase[ids] = sample["phase"]
+    env._contact9_reset_is_rsi[ids] = sample["is_rsi"]
     robot.write_root_link_pose_to_sim(pose, env_ids=ids)
-    robot.write_root_link_velocity_to_sim(torch.zeros(n, 6, device=env.device), env_ids=ids)
-    robot.write_joint_state_to_sim(q, torch.zeros_like(q), env_ids=ids)
+    robot.write_root_link_velocity_to_sim(velocity, env_ids=ids)
+    robot.write_joint_state_to_sim(q, joint_velocity, env_ids=ids)
+    robot.set_joint_position_target(q, env_ids=ids)
+    robot.set_joint_velocity_target(torch.zeros_like(q), env_ids=ids)
+    robot.set_joint_effort_target(torch.zeros_like(q), env_ids=ids)
 
 
 def validate_contact9_material(env, env_ids=None):

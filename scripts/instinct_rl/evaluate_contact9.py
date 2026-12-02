@@ -227,13 +227,16 @@ def evaluate(args, app):
     checkpoint_hash = digest(checkpoint)
     cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs, use_fabric=True)
     cfg.seed = args.seed
-    changes = []
+    # Full-task success must always include the approach and climb, even when
+    # training mixes first-frame resets with random reference states.
+    cfg.contact9_first_frame_probability = 1.0
+    changes = ["first-frame initialization forced for all evaluation episodes (RSI disabled)"]
     if not args.training_noise:
         cfg.observations.policy.enable_corruption = False
         reset = cfg.events.reset_base
         reset.params = dict(reset.params)
         reset.params.update(position_jitter=0., yaw_jitter=0., joint_jitter=0.)
-        changes = ["policy observation corruption disabled", "reset position/yaw/joint jitter set to zero"]
+        changes += ["policy observation corruption disabled", "reset position/yaw/joint jitter set to zero"]
     saved_agent = checkpoint.parent / "params/agent.yaml"
     if saved_agent.is_file():
         agent = load_yaml(str(saved_agent))
@@ -252,6 +255,8 @@ def evaluate(args, app):
     report = {"status": "initializing", "task": args.task, "checkpoint": str(checkpoint),
               "checkpoint_sha256": checkpoint_hash, "seed": args.seed, "num_envs": args.num_envs,
               "requested_episodes": args.episodes, "deterministic_policy": True,
+              "initialization": {"first_frame_probability": cfg.contact9_first_frame_probability,
+                                 "rsi_enabled": False, "evaluation_scope": "complete traversal from the expert first frame"},
               "evaluation_configuration_changes": changes,
               "shared_evaluation_mode": "training noise" if args.training_noise else "observation corruption and reset jitter disabled identically across variants",
               "agent_config_origin": agent_origin, "optimizer_state_loaded": False, "training_invoked": False,

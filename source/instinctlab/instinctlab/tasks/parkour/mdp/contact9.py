@@ -202,6 +202,15 @@ def tile_out_of_bounds(env, radius=2.5):
     return torch.linalg.vector_norm(local[:, :2], dim=1) > radius
 
 
+def head_terrain_contact(env, threshold: float):
+    """Only terrain forces assigned to the actual head collision surface terminate.
+
+    The capture model owns its head collider under torso_link, so filtering
+    head_link forces would miss head impacts. See HeadTerrainContactDetector.
+    """
+    return env.head_terrain_contact.terminated(threshold)
+
+
 def reset_contact9_start(env, env_ids, position_jitter=.03, yaw_jitter=.03, joint_jitter=.02):
     robot = env.scene["robot"]
     layout = load_contact9_layout(env.cfg.contact9_dataset_path)

@@ -107,7 +107,10 @@ class G1Contact9AmpEnvCfg(ParkourEnvCfg):
         self.terminations.terrain_out_bound = DoneTerm(func=task_mdp.tile_out_of_bounds, params={"radius": 2.5})
         self.terminations.bad_orientation.params["limit_angle"] = 1.4
         self.terminations.root_height.params["minimum_height"] = .4
-        self.terminations.base_contact.params["sensor_cfg"] = SceneEntityCfg("contact_forces", body_names=["pelvis", "torso_link", "head_link"])
+        self.terminations.base_contact = DoneTerm(
+            func=task_mdp.head_terrain_contact,
+            params={"threshold": 1.0},
+        )
         self.terminations.traversal_success = DoneTerm(func=task_mdp.traversal_success, time_out=False)
         self.viewer = ViewerCfg(eye=(3., 2., 2.2), lookat=(0., -1., .7), origin_type="env", env_index=0)
 

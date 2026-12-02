@@ -11,6 +11,7 @@ import torch
 
 from .manager_based_rl_env import InstinctRlEnv
 from instinctlab.sensors.contact9_wrench import Contact9WrenchCollector, CompletedIntervalHistory, CANDIDATE_NAMES
+from instinctlab.sensors.head_terrain_contact import HeadTerrainContactDetector
 from instinctlab.utils.contact9_features import build_motion_frame, build_wrench_frame, build_amp_window
 from instinctlab.motion_reference.contact9_expert import Contact9Expert
 
@@ -56,13 +57,22 @@ class Contact9AmpEnv(InstinctRlEnv):
         # live. The collector filters terrain explicitly, independent of the
         # diagnostic unfiltered ContactSensor retained by other task rewards.
         self.contact9_collector = Contact9WrenchCollector(self)
+        self.head_terrain_contact = HeadTerrainContactDetector(self)
         self._contact9_scene_update = self.scene.update
+        self._contact9_scene_write = self.scene.write_data_to_sim
         self._contact9_termination_compute = self.termination_manager.compute
+
+        def write_and_capture_pose():
+            result = self._contact9_scene_write()
+            if self._contact9_stepping:
+                self.head_terrain_contact.capture_pre_solve()
+            return result
 
         def update_and_capture(dt):
             result = self._contact9_scene_update(dt)
             if self._contact9_stepping:
                 self.contact9_collector.capture_post_solve()
+                self.head_terrain_contact.capture_post_solve()
             return result
 
         def seal_and_compute_terminations():
@@ -71,6 +81,7 @@ class Contact9AmpEnv(InstinctRlEnv):
             return self._contact9_termination_compute()
 
         self.scene.update = update_and_capture
+        self.scene.write_data_to_sim = write_and_capture_pose
         self.termination_manager.compute = seal_and_compute_terminations
 
     def _contact9_finalize_interval(self):
@@ -154,10 +165,13 @@ class Contact9AmpEnv(InstinctRlEnv):
                 self._contact9_transition_valid[env_ids] = False
         if hasattr(self, "contact9_collector"):
             self.contact9_collector.reset(env_ids)
+        if hasattr(self, "head_terrain_contact"):
+            self.head_terrain_contact.reset(env_ids)
         return super()._reset_idx(env_ids)
 
     def close(self):
         if hasattr(self, "_contact9_scene_update"):
             self.scene.update = self._contact9_scene_update
+            self.scene.write_data_to_sim = self._contact9_scene_write
             self.termination_manager.compute = self._contact9_termination_compute
         return super().close()
